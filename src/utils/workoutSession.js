@@ -2,7 +2,6 @@
 // localStorage so a phone lock or PWA reload never loses it. Pure + tested;
 // the store wires these to read on boot and write-through on every change.
 
-const MAX_AGE_MS = 18 * 60 * 60 * 1000; // 18h — older sessions are forgotten/stale
 /** How long a gap before "you stopped lifting a while ago" is worth asking about. */
 export const IDLE_END_MS = 30 * 60 * 1000;
 
@@ -26,14 +25,6 @@ export function deserialize(raw) {
   } catch {
     return null;
   }
-}
-
-// A session is stale (should not auto-resume) if it started in the future
-// (clock weirdness) or more than MAX_AGE_MS ago.
-export function isStale(session, now = Date.now()) {
-  if (!session || typeof session.startedAt !== 'number') return true;
-  const age = now - session.startedAt;
-  return age < 0 || age > MAX_AGE_MS;
 }
 
 // ---------------------------------------------------------------------------

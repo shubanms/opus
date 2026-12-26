@@ -10,8 +10,8 @@ vi.mock('../db/db.js', async () => {
 });
 
 const storage = installLocalStorage();
-const { buildBackup, importData, inspectBackup, wipeAllData } = await import('./dataActions.js');
-const { healCatalogue } = await import('./wger.js');
+const { buildBackup, importData, inspectBackup } = await import('./dataActions.js');
+const { healCatalogue } = await import('./catalogueDb.js');
 const { backupSignature } = await import('./backup.js');
 const { CARDIO_EXERCISES, STOCK_MAX_ID } = await import('./catalogue.js');
 const { default: useSettingsStore } = await import('../store/settingsStore.js');
@@ -50,7 +50,7 @@ async function device({ customFirst = 0 } = {}) {
 
 // The stock rows only, the way a pre-cardio install had them.
 async function healCatalogueStockOnly() {
-  const { ensureStockCatalogue } = await import('./wger.js');
+  const { ensureStockCatalogue } = await import('./catalogueDb.js');
   await ensureStockCatalogue();
 }
 
@@ -268,24 +268,5 @@ describe('inspectBackup', () => {
   it('explains what is wrong with a file it will not restore', () => {
     expect(inspectBackup('{"theme":"dark"}')).toMatchObject({ ok: false, counts: null });
     expect(inspectBackup('{"theme":"dark"}').error).toMatch(/isn't an OPUS backup/);
-  });
-});
-
-describe('wipeAllData', () => {
-  it('puts the store back to first-run values before clearing, so a late persist cannot resurrect them', async () => {
-    await device();
-    useSettingsStore.setState({ onboarded: true, tourSeen: true, hadData: true, lastKnownWorkouts: 9, ironSpent: 50 });
-    useSettingsStore.getState().persist();
-    await wipeAllData();
-    expect(storage.length).toBe(0);
-    expect(await db.workouts.count()).toBe(0);
-    // The wipe detector's noteData(0) firing after the clear. It has nothing
-    // new to record, so it may write nothing at all (settingsStore skips an
-    // unchanged persist) — the invariant is that the old prefs never come back.
-    useSettingsStore.getState().noteData(0);
-    const firstRun = { onboarded: false, tourSeen: false, hadData: false, ironSpent: 0 };
-    expect(useSettingsStore.getState()).toMatchObject(firstRun);
-    const written = JSON.parse(storage.getItem('opus_prefs') ?? 'null');
-    if (written) expect(written).toMatchObject(firstRun);
   });
 });

@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest';
 import {
   serialize,
   deserialize,
-  isStale,
   renumber,
   normalizeSession,
   removeSetAt,
@@ -34,23 +33,6 @@ describe('serialize / deserialize', () => {
     expect(deserialize(JSON.stringify({ foo: 1 }))).toBeNull();
     expect(deserialize(JSON.stringify({ startedAt: 5 }))).toBeNull(); // no exercises[]
     expect(deserialize(JSON.stringify({ exercises: [] }))).toBeNull(); // no startedAt
-  });
-});
-
-describe('isStale', () => {
-  const now = 100 * 60 * 60 * 1000; // arbitrary "now"
-  it('fresh session is not stale', () => {
-    expect(isStale({ startedAt: now - 60 * 60 * 1000, exercises: [] }, now)).toBe(false); // 1h ago
-  });
-  it('older than 18h is stale', () => {
-    expect(isStale({ startedAt: now - 19 * 60 * 60 * 1000, exercises: [] }, now)).toBe(true);
-  });
-  it('future start (clock skew) is stale', () => {
-    expect(isStale({ startedAt: now + 5000, exercises: [] }, now)).toBe(true);
-  });
-  it('null / malformed is stale', () => {
-    expect(isStale(null, now)).toBe(true);
-    expect(isStale({ exercises: [] }, now)).toBe(true);
   });
 });
 

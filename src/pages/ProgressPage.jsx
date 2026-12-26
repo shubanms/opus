@@ -1,686 +1,91 @@
-import { useEffect, useRef, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
-import {
-  Plus, ChevronRight, ChevronDown, Trash2, Pencil, Footprints, Droplet, Search, ArrowLeft, Moon, Ruler,
-} from 'lucide-react';
-import { deleteBodyStat, deleteSleep, deleteActivity, restoreEntry } from '../utils/healthActions.js';
-import { deleteWithUndo } from '../utils/undoable.js';
-import { useStreak } from '../hooks/useStreak.js';
-import { useTodayKey } from '../hooks/useTodayKey.js';
-import VolumeChart from '../components/charts/VolumeChart.jsx';
-import TrendChart from '../components/charts/TrendChart.jsx';
-import MuscleFrequency from '../components/progress/MuscleFrequency.jsx';
-import WeeklyMuscleTargets from '../components/progress/WeeklyMuscleTargets.jsx';
-import Heatmap from '../components/progress/Heatmap.jsx';
-import MonthCalendar from '../components/progress/MonthCalendar.jsx';
-import RecoveryGrid from '../components/progress/RecoveryGrid.jsx';
-import WorkoutCard from '../components/workout/WorkoutCard.jsx';
-import BodyStatsForm from '../components/progress/BodyStatsForm.jsx';
-import SleepForm from '../components/progress/SleepForm.jsx';
-import ActivityForm from '../components/progress/ActivityForm.jsx';
-import WeeklyRecap from '../components/progress/WeeklyRecap.jsx';
-import RecoveryMap, { MUSCLE_LABEL } from '../components/progress/RecoveryMap.jsx';
-import ProgressPhotos from '../components/progress/ProgressPhotos.jsx';
-import PRBadge from '../components/progress/PRBadge.jsx';
-import { volumeSummary, weekLabels } from '../components/progress/chronicleLogic.js';
-import CountUp from '../components/fx/CountUp.jsx';
-import ExercisePicker from '../components/workout/ExercisePicker.jsx';
-import { InkButton, InkTabs, KanjiTile, ListRow, SectionLabel, Seal } from '../components/ink/index.js';
-import {
-  useWeeklyVolume, useMuscleFrequency, useWorkoutDays,
-  useExerciseVolume, useExerciseMaxWeight, useExerciseOneRepMax, useExerciseBestOneRepMax, useBodyStats, useSleepLogs,
-  useActivityHistory, useLifetimeStats, useAllPRs, useTopExercises, usePRs,
-} from '../hooks/useProgress.js';
-import { useWorkouts } from '../hooks/useWorkout.js';
-import { workoutCalories } from '../utils/calories.js';
-import { weeklyTotals, weekToDate } from '../utils/weeks.js';
-import { friendlyDate, shortDate, todayKey } from '../utils/dateKey.js';
-import { MEASUREMENTS, latestByField, latestPerDay, lengthToDisplay, lengthUnit, rollingAverage, weightTrend } from '../utils/health.js';
-import { E1RM_MAX_REPS } from '../utils/oneRepMax.js';
-import { compactNumber } from '../utils/chartMath.js';
-import { formKanji, STAT_KANJI } from '../utils/kanji.js';
-import { m, itemVariants, listVariants, useReducedMotion } from '../motion/index.jsx';
+import { useState } from 'react';
+import WeightChart from '../components/WeightChart.jsx';
+import { useHistory } from '../hooks/useHistory.js';
 import useSettingsStore from '../store/settingsStore.js';
-import { toDisplay, unitLabel, fmtVolume, fmtWeight } from '../utils/units.js';
-import '../styles/ink-chronicle.css';
+import { shiftKey, shortDate } from '../utils/dateKey.js';
+import { realBurn, trendLine, weeklyRate, weeklySummary, weeksToGoal } from '../utils/progress.js';
+import { toDisplay } from '../utils/units.js';
 
-// Tab ids stay as they were (Home's links and the remembered tab use them);
-// only the label shown is Ink-cased.
-const TABS = ['Overview', 'By Exercise', 'Body'];
-const TAB_LABEL = { Overview: 'Overview', 'By Exercise': 'By exercise', Body: 'Body' };
-const TAB_ITEMS = TABS.map((id) => ({ id, label: TAB_LABEL[id], tabId: `chr-tab-${id}`, panelId: 'chr-panel' }));
+const RANGES = [{ label: '1 month', days: 30 }, { label: '3 months', days: 90 }, { label: 'All', days: null }];
+const num = (v) => (v == null ? '–' : Math.round(v).toLocaleString('en'));
 
-// The tab you were on, per device. A convenience, so it lives in localStorage
-// and every access is guarded — private mode and blocked storage throw.
-const TAB_KEY = 'opus_progress_tab';
-function rememberedTab() {
-  try {
-    const t = localStorage.getItem(TAB_KEY);
-    return TABS.includes(t) ? t : 'Overview';
-  } catch {
-    return 'Overview';
-  }
-}
-function rememberTab(t) {
-  try {
-    localStorage.setItem(TAB_KEY, t);
-  } catch {
-    /* storage unavailable: the tab just won't be remembered */
-  }
-}
-
-const PR_LABEL = { weight: 'Best weight', reps: 'Best reps', volume: 'Best volume' };
-
-function prValue(pr, unit) {
-  if (pr.type === 'reps') return `${pr.value} reps`;
-  // Volume is a big number and rounds; a weight record is exact to the plate
-  // (102.5 is not 103).
-  return pr.type === 'volume' ? fmtVolume(pr.value, unit) : fmtWeight(pr.value, unit);
-}
-
-function Section({ id, title, meta, rule = false, children }) {
+function Stat({ label, value, note }) {
   return (
-    <section id={id} className="chr-sec">
-      <SectionLabel meta={meta} rule={rule}>{title}</SectionLabel>
-      {children}
-    </section>
-  );
-}
-
-/** A quiet text action for a section header, with a full-height tap target. */
-function HeaderLink({ onClick, children }) {
-  return (
-    <button type="button" onClick={onClick} className="chr-action">
-      {children}
-    </button>
-  );
-}
-
-function Kpi({ kanji, label, value, countTo, effects, format }) {
-  return (
-    <div className="chr-kpi">
-      <span aria-hidden className="chr-kpi__k">{kanji}</span>
-      <span className="chr-kpi__v">{countTo != null && effects ? <CountUp value={countTo} format={format} /> : value}</span>
-      <span className="chr-kpi__l">{label}</span>
+    <div className="stat">
+      <span className="soft">{label}</span>
+      <strong>{value}</strong>
+      {note && <span className="hint">{note}</span>}
     </div>
-  );
-}
-
-function PrRow({ pr, unit, onClick }) {
-  const El = onClick ? 'button' : 'div';
-  const date = pr.achievedAt ? friendlyDate(todayKey(new Date(pr.achievedAt))) : '';
-  return (
-    <El {...(onClick ? { type: 'button', onClick } : {})} className="chr-pr">
-      <KanjiTile kanji={formKanji(pr.exerciseName)} state="paper" size={40} />
-      <span className="chr-pr__body">
-        <span className="chr-pr__t">{pr.exerciseName}</span>
-        <span className="chr-pr__m">{PR_LABEL[pr.type] ?? pr.type}{date ? ` · ${date}` : ''}</span>
-      </span>
-      <span className="chr-pr__v">{prValue(pr, unit)}</span>
-      {onClick && <ChevronRight size={16} aria-hidden style={{ color: 'var(--mute-3)' }} />}
-    </El>
-  );
-}
-
-/**
- * Scroll a section into view once, when a link asked for it. Waits for the
- * data above it to land (`ready`) and then a beat more: the recap and the
- * muscle targets grow from nothing as their queries resolve, and scrolling
- * before that lands the section a card-height too high.
- */
-function useFocusSection(focus, ready) {
-  const reduced = useReducedMotion();
-  const done = useRef(false);
-  useEffect(() => {
-    if (!focus || done.current || !ready) return undefined;
-    const t = setTimeout(() => {
-      const el = document.getElementById(`progress-${focus}`);
-      if (!el) return;
-      done.current = true;
-      el.scrollIntoView({ block: 'start', behavior: reduced ? 'auto' : 'smooth' });
-    }, 300);
-    return () => clearTimeout(t);
-  }, [focus, ready, reduced]);
-}
-
-/** "14.8 t" for kilos at tonne scale, otherwise the plain volume string. */
-function headlineVolume(kg, unit) {
-  if (unit === 'kg' && kg >= 1000) return `${(kg / 1000).toFixed(1)} t`;
-  return fmtVolume(kg, unit);
-}
-
-function Overview({ focus }) {
-  const navigate = useNavigate();
-  const unit = useSettingsStore((s) => s.unit);
-  const effects = useSettingsStore((s) => s.effects);
-  const today = useTodayKey();
-  // The stored streak goes stale the moment a day passes — derive it.
-  const liveStreak = useStreak().count;
-  const lifetime = useLifetimeStats();
-  const weeklyRaw = useWeeklyVolume(8);
-  const wLabels = weekLabels(weeklyRaw);
-  const weekly = weeklyRaw.map((d, i) => ({ label: wLabels[i], volume: Math.round(toDisplay(d.volume, unit)) }));
-  const summary = volumeSummary(weeklyRaw);
-  const muscles = useMuscleFrequency();
-  const days = useWorkoutDays();
-  const allPRs = useAllPRs();
-  const workouts = useWorkouts();
-  const [calDay, setCalDay] = useState(null);
-  const calDayWorkouts = calDay ? workouts.filter((w) => w.date === calDay) : [];
-
-  useFocusSection(focus, weeklyRaw.length > 0 && (focus !== 'prs' || allPRs.length > 0));
-
-  // Calories: derived per workout (includes pre-cardio history). This-week vs
-  // all-time totals + an 8-week trend, bucketed by local Monday like volume.
-  const calRaw = weeklyTotals(workouts, { today, weeks: 8, getValue: workoutCalories });
-  const calLabels = weekLabels(calRaw);
-  const calWeeks = calRaw.map((b, i) => ({ label: calLabels[i], volume: Math.round(b.value) }));
-  const weekCalories = calWeeks[calWeeks.length - 1]?.volume ?? 0;
-  const lifetimeCalories = Math.round(workouts.reduce((a, w) => a + workoutCalories(w), 0));
-
-  const comparison = weekToDate(workouts, { now: new Date() });
-  const sealedToday = days.has(today);
-  const weekPct = comparison ? (comparison.pct === 0 ? 'level with last week' : comparison.pct > 0 ? `+${comparison.pct}% on last week` : null) : null;
-
-  return (
-    <>
-      <WeeklyRecap />
-
-      <Section
-        id="progress-volume"
-        title="Volume · last 8 weeks"
-        meta={
-          summary.cur > 0 ? (
-            <>
-              <span className="chr-sec__strong">{headlineVolume(summary.cur, unit)}</span>
-              {summary.pct != null && summary.pct > 0 ? <span className="chr-sec__note">↑ {summary.pct}%{summary.best ? ' · best yet' : ''}</span> : null}
-              {weekPct != null && !(summary.pct > 0) ? <span className="chr-sec__note">{weekPct}</span> : null}
-              {summary.pct == null && summary.best ? <span className="chr-sec__note">best yet</span> : null}
-            </>
-          ) : null
-        }
-      >
-        <VolumeChart data={weekly} unit={unitLabel(unit)} />
-      </Section>
-
-      <Section title="Recovery" meta={<span className="chr-lc">deeper red = still recovering</span>}>
-        <RecoveryGrid />
-      </Section>
-
-      <Section title="This week by muscle">
-        <WeeklyMuscleTargets />
-      </Section>
-
-      <section className="chr-sec">
-        <MonthCalendar days={days} selected={calDay} onSelect={setCalDay} />
-        {calDay && (
-          <div style={{ marginTop: 12 }}>
-            {calDayWorkouts.length > 0 ? (
-              calDayWorkouts.map((w) => <WorkoutCard key={w.id} workout={w} />)
-            ) : (
-              <p className="chr-muted" style={{ textAlign: 'center', padding: '14px 0' }}>
-                No workout logged on {friendlyDate(calDay)}
-              </p>
-            )}
-          </div>
-        )}
-        <p className="chr-coach">
-          Every session stamps its day. {sealedToday ? 'Today is sealed.' : 'Seal today to close the week.'}
-        </p>
-      </section>
-
-      <Section title="The record so far">
-        <div className="chr-kpis" style={{ marginTop: 10 }}>
-          <Kpi kanji={STAT_KANJI.sessions} label="Workouts" value={lifetime.workouts} countTo={lifetime.workouts} effects={effects} />
-          {/* Compact, with the unit in the label: "202,777 kg" wraps in a third of a phone. */}
-          <Kpi
-            kanji={STAT_KANJI.iron}
-            label={`${unitLabel(unit)} lifted`}
-            value={compactNumber(toDisplay(lifetime.totalVolume, unit))}
-            countTo={lifetime.totalVolume}
-            format={(n) => compactNumber(toDisplay(n, unit))}
-            effects={effects}
-          />
-          <Kpi kanji={STAT_KANJI.records} label="PRs" value={lifetime.prCount} countTo={lifetime.prCount} effects={effects} />
-          <Kpi kanji={STAT_KANJI.streak} label="Streak" value={liveStreak} countTo={liveStreak} effects={effects} />
-          <Kpi kanji={STAT_KANJI.time} label="Hours" value={Math.round(lifetime.hours)} countTo={Math.round(lifetime.hours)} effects={effects} />
-          <Kpi kanji={STAT_KANJI.sets} label="Sets" value={lifetime.totalSets} countTo={lifetime.totalSets} effects={effects} />
-        </div>
-      </Section>
-
-      <Section title="Calories burned">
-        <div className="chr-kpis" style={{ gridTemplateColumns: '1fr 1fr', margin: '10px 0' }}>
-          <Kpi kanji="火" label="kcal this week" value={weekCalories.toLocaleString()} countTo={weekCalories} effects={effects} />
-          <Kpi kanji="火" label="kcal all time" value={lifetimeCalories.toLocaleString()} countTo={lifetimeCalories} effects={effects} />
-        </div>
-        <VolumeChart data={calWeeks} unit="kcal" />
-        <p className="chr-muted" style={{ marginTop: 8, fontSize: 11.5 }}>
-          Cardio is calculated; lifting is estimated from session time + bodyweight.
-        </p>
-      </Section>
-
-      {allPRs.length > 0 && (
-        <Section
-          id="progress-prs"
-          title="Recent PRs"
-          rule
-          meta={<HeaderLink onClick={() => navigate('/records')}>All records <ChevronRight size={13} /></HeaderLink>}
-        >
-          <div className="chr-list">
-            {allPRs.slice(0, 4).map((pr) => (
-              <PrRow key={pr.id} pr={pr} unit={unit} onClick={() => navigate(`/exercises/${pr.exerciseId}`)} />
-            ))}
-          </div>
-        </Section>
-      )}
-
-      <Section title="Muscle focus"><MuscleFrequency data={muscles} /></Section>
-      <Section title="Consistency (last 12 weeks)"><Heatmap days={days} /></Section>
-    </>
-  );
-}
-
-function ExerciseDetail({ exercise, unit, onBack }) {
-  const prs = usePRs(exercise.id);
-  const oneRM = useExerciseOneRepMax(exercise.id).map((d) => ({ label: d.label, value: toDisplay(d.value, unit) }));
-  const bestOneRM = useExerciseBestOneRepMax(exercise.id);
-  const maxWeight = useExerciseMaxWeight(exercise.id).map((d) => ({ label: d.label, value: toDisplay(d.value, unit) }));
-  const volume = useExerciseVolume(exercise.id).map((d) => ({ label: d.label, volume: Math.round(toDisplay(d.volume, unit)) }));
-  const u = unitLabel(unit);
-  const weight = prs.find((p) => p.type === 'weight');
-  const reps = prs.find((p) => p.type === 'reps');
-  const vol = prs.find((p) => p.type === 'volume');
-
-  return (
-    <>
-      <button type="button" onClick={onBack} className="chr-back">
-        <ArrowLeft size={15} /> All exercises
-      </button>
-      <h2 className="chr-h2">{exercise.name}</h2>
-
-      {(weight || reps || vol) && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 22 }}>
-          {weight && <PRBadge label="Best weight" value={fmtWeight(weight.value, unit)} unit="" />}
-          {reps && <PRBadge label="Best reps" value={reps.value} unit="reps" />}
-          {vol && <PRBadge label="Best volume" value={fmtVolume(vol.value, unit)} unit="" />}
-        </div>
-      )}
-
-      <Section title="Estimated 1RM">
-        {bestOneRM && (
-          <p className="chr-muted" style={{ margin: '8px 0' }}>
-            <b style={{ fontFamily: 'var(--font-display)', color: 'var(--washi-2)' }}>{fmtWeight(bestOneRM.value, unit)}</b>{' '}
-            all-time best — {fmtWeight(bestOneRM.weight, unit)} × {bestOneRM.reps}
-            {bestOneRM.date ? `, ${friendlyDate(bestOneRM.date)}` : ''}
-          </p>
-        )}
-        <TrendChart data={oneRM} unit={u} empty="Log weighted sets to estimate 1RM." />
-        <p className="chr-muted" style={{ marginTop: 8, fontSize: 11.5 }}>
-          Epley estimate from your best set of 1–{E1RM_MAX_REPS} reps each session.
-        </p>
-      </Section>
-      <Section title="Max weight"><TrendChart data={maxWeight} unit={u} empty="No sets logged yet." /></Section>
-      <Section title="Volume per session"><VolumeChart data={volume} unit={u} /></Section>
-    </>
-  );
-}
-
-/** The figure a ranked exercise is best described by. */
-function exerciseFigure(e, unit) {
-  if (e.kind === 'cardio') {
-    const min = Math.round(e.seconds / 60);
-    return min > 0 ? `${min.toLocaleString()} min` : `${e.sets} ${e.sets === 1 ? 'session' : 'sessions'}`;
-  }
-  // Bodyweight lifts are counted in reps, not "0 kg" of added weight.
-  if (e.kind === 'bodyweight') return `${e.reps.toLocaleString()} reps`;
-  return fmtVolume(e.volume, unit);
-}
-
-function ByExercise() {
-  const navigate = useNavigate();
-  const unit = useSettingsStore((s) => s.unit);
-  const [picker, setPicker] = useState(false);
-  const [selected, setSelected] = useState(null);
-  const [muscleFilter, setMuscleFilter] = useState(null);
-  const muscles = useMuscleFrequency();
-  const ranked = useTopExercises();
-  const allPRs = useAllPRs();
-
-  if (selected) {
-    return <ExerciseDetail exercise={selected} unit={unit} onBack={() => setSelected(null)} />;
-  }
-
-  const maxCount = muscles.reduce((mx, x) => Math.max(mx, x.count), 0);
-  const mapData = muscles.map((mu) => ({
-    name: mu.muscle,
-    muscles: [mu.muscle],
-    frequency: maxCount ? (mu.count >= maxCount * 0.66 ? 3 : mu.count >= maxCount * 0.33 ? 2 : 1) : 1,
-  }));
-  // Filter, then cut to ten — not the other way round, or a muscle whose lifts
-  // rank below the cut reads as untrained.
-  const filtered = (muscleFilter ? ranked.filter((e) => e.muscleGroup === muscleFilter) : ranked).slice(0, 10);
-
-  return (
-    <>
-      <button type="button" onClick={() => setPicker(true)} className="chr-search">
-        <Search size={16} aria-hidden />
-        <span>Search all exercises…</span>
-      </button>
-
-      {ranked.length > 0 ? (
-        <>
-          <div className="chr-sec">
-            <RecoveryMap
-              title="Muscle map"
-              data={mapData}
-              legend={[['#E0553B', 'Most trained'], ['#D2AE5A', 'Moderate'], ['#9DA67A', 'Least']]}
-              selectedMuscle={muscleFilter}
-              onSelect={(mu) => setMuscleFilter((prev) => (prev === mu ? null : mu))}
-            />
-          </div>
-
-          <Section title={muscleFilter ? `Top ${MUSCLE_LABEL[muscleFilter] ?? ''} lifts` : 'Top exercises'} rule>
-            {filtered.length === 0 ? (
-              <p className="chr-muted" style={{ marginTop: 10 }}>No lifts logged for this muscle yet.</p>
-            ) : (
-              <div className="chr-list" style={{ borderTop: 0 }}>
-                {filtered.map((e) => (
-                  <ListRow
-                    as="button"
-                    type="button"
-                    key={e.exerciseId}
-                    kanji={formKanji(e.name, e.muscleGroup)}
-                    tileState="paper"
-                    title={e.name}
-                    meta={`${e.sets} ${e.sets === 1 ? 'set' : 'sets'} · ${e.kind === 'cardio' ? 'Cardio' : MUSCLE_LABEL[e.muscleGroup] ?? e.muscleGroup ?? '—'} · ${exerciseFigure(e, unit)}`}
-                    onClick={() => setSelected({ id: e.exerciseId, name: e.name })}
-                  />
-                ))}
-              </div>
-            )}
-          </Section>
-
-          {allPRs.length > 0 && (
-            <Section
-              title="Recent PRs"
-              rule
-              meta={<HeaderLink onClick={() => navigate('/records')}>All records <ChevronRight size={13} /></HeaderLink>}
-            >
-              <div className="chr-list" style={{ borderTop: 0 }}>
-                {allPRs.slice(0, 4).map((pr) => (
-                  <PrRow key={pr.id} pr={pr} unit={unit} onClick={() => setSelected({ id: pr.exerciseId, name: pr.exerciseName })} />
-                ))}
-              </div>
-            </Section>
-          )}
-        </>
-      ) : (
-        <div className="chr-empty">
-          <b>No lifts yet</b>
-          <p className="chr-muted" style={{ marginTop: 8 }}>Log a workout, then explore your numbers here.</p>
-        </div>
-      )}
-
-      <ExercisePicker
-        isOpen={picker}
-        onClose={() => setPicker(false)}
-        onSelect={(ex) => setSelected({ id: ex.id, name: ex.name })}
-      />
-    </>
-  );
-}
-
-/** A 40 px square icon button — the size a thumb can hit on the first try. */
-function IconButton({ label, onClick, danger = false, children }) {
-  return (
-    <button type="button" onClick={onClick} aria-label={label} className={`chr-icon ${danger ? 'chr-icon--del' : ''}`}>
-      {children}
-    </button>
-  );
-}
-
-/**
- * A dated log: newest first, the first `limit` rows with a "Show all" for the
- * rest. Every row can be edited (opens its day in the form) and deleted (with
- * Undo). These used to stop at the newest six or ten while the chart above
- * plotted everything — so a typo'd 800 kg from last month spiked the chart
- * with no way to reach the entry and fix it.
- */
-function EntryList({ title, rows, limit = 6, summary, onEdit, onDelete, empty, action }) {
-  const [all, setAll] = useState(false);
-  const shown = all ? rows : rows.slice(0, limit);
-  return (
-    <Section title={title} meta={action} rule>
-      {rows.length === 0 ? (
-        <p className="chr-muted" style={{ marginTop: 10 }}>{empty}</p>
-      ) : (
-        <m.div className="chr-list" style={{ borderTop: 0 }} variants={listVariants} initial="initial" animate="animate">
-          {shown.map((r) => (
-            <m.div key={r.id} variants={itemVariants} layout="position" className="chr-entry">
-              <span className="chr-entry__date">{friendlyDate(r.date)}</span>
-              <span className="chr-entry__sum">{summary(r)}</span>
-              <IconButton label={`Edit ${friendlyDate(r.date)}`} onClick={() => onEdit(r)}>
-                <Pencil size={15} />
-              </IconButton>
-              <IconButton label={`Delete ${friendlyDate(r.date)}`} onClick={() => onDelete(r)} danger>
-                <Trash2 size={15} />
-              </IconButton>
-            </m.div>
-          ))}
-        </m.div>
-      )}
-      {rows.length > limit && (
-        <button type="button" onClick={() => setAll((v) => !v)} className="chr-more">
-          {all ? 'Show less' : `Show all ${rows.length}`}
-          <ChevronDown size={13} style={{ transform: all ? 'rotate(180deg)' : 'none', transition: 'transform 200ms' }} />
-        </button>
-      )}
-    </Section>
-  );
-}
-
-/**
- * "−1.4 kg in 30 days": did the weight go down, and over how long. Measured
- * on the 7-day average, so one salty dinner can't flip the answer.
- */
-function WeightHeadline({ trend, unit }) {
-  if (!trend) return null;
-  const delta = toDisplay(trend.delta, unit);
-  const steady = Math.abs(delta) < 0.05;
-  const amount = Math.abs(delta).toFixed(1);
-  return (
-    <div className="chr-trend" data-testid="weight-trend">
-      <b>{steady ? 'Steady' : `${delta < 0 ? '−' : '+'}${amount} ${unitLabel(unit)}`}</b>
-      <span className="chr-muted">in {trend.days} days</span>
-    </div>
-  );
-}
-
-/** What the two weight series are. */
-function WeightLegend() {
-  return (
-    <div className="chr-legend">
-      <span><i style={{ width: 16, height: 3, borderRadius: 2, background: 'var(--washi-2)' }} />7-day average</span>
-      <span><i style={{ width: 5, height: 5, borderRadius: '50%', background: 'var(--ver)' }} />Weigh-ins</span>
-    </div>
-  );
-}
-
-const MEAS_LABEL = { chest: 'Chest', waist: 'Waist', hips: 'Hips', arms: 'Arms', thighs: 'Thighs', bodyFat: 'Body fat' };
-
-function Body() {
-  // Which sheet is open, and on which day. `kind` clears on close while the
-  // date stays, so the sheet keeps its content through the exit animation.
-  const [sheet, setSheet] = useState({ kind: null, date: null });
-  const open = (kind, date = todayKey()) => setSheet({ kind, date });
-  const close = () => setSheet((s) => ({ ...s, kind: null }));
-  const unit = useSettingsStore((s) => s.unit);
-  const stats = useBodyStats();
-  const sleep = useSleepLogs();
-  const activity = useActivityHistory();
-  const activityDesc = [...activity].reverse();
-
-  // Positive only — a pre-validation "-80" must not drag the line through zero.
-  // One weigh-in per day: a day with two rows would plot as a spike.
-  const weightPoints = latestPerDay(stats.filter((s) => s.weight > 0)).map((s) => ({ date: s.date, value: s.weight }));
-  const weightTrendData = rollingAverage(weightPoints, 7).map((p) => ({
-    label: shortDate(p.date),
-    value: toDisplay(p.value, unit),
-    avg: toDisplay(p.avg, unit),
-  }));
-  const trend = weightTrend(weightPoints);
-  const latest = latestByField(stats, [...MEASUREMENTS, 'bodyFat']);
-  const hasMeasurements = Object.values(latest).some(Boolean);
-
-  const sleepTrend = sleep.filter((s) => s.quality > 0).reverse().map((s) => ({ label: shortDate(s.date), value: s.quality }));
-  const stepTrend = activity.filter((a) => a.steps > 0).slice(-14).map((a) => ({ label: shortDate(a.date), value: a.steps }));
-  const waterTrend = activity.filter((a) => a.water > 0).slice(-14).map((a) => ({ label: shortDate(a.date), value: a.water }));
-
-  const remove = (label, fn) => deleteWithUndo({ label, remove: fn, restore: restoreEntry });
-
-  const measText = (key, v) =>
-    key === 'bodyFat' ? `${v.toFixed(1)}%` : `${lengthToDisplay(v, unit)} ${lengthUnit(unit)}`;
-
-  return (
-    <>
-      <div className="chr-btnrow">
-        <InkButton onClick={() => open('body')}><Plus size={15} aria-hidden /> Body stats</InkButton>
-        <InkButton variant="secondary" onClick={() => open('sleep')}><Plus size={15} aria-hidden /> Sleep</InkButton>
-      </div>
-
-      <Section title="Body weight">
-        <div style={{ marginTop: 10 }}>
-          <WeightHeadline trend={trend} unit={unit} />
-          <TrendChart data={weightTrendData} unit={unitLabel(unit)} empty="Log your weight to see the trend." />
-          {weightTrendData.length > 1 && <WeightLegend />}
-        </div>
-      </Section>
-
-      {hasMeasurements && (
-        <Section title="Latest measurements">
-          <div className="chr-meas" style={{ marginTop: 12 }}>
-            {[...MEASUREMENTS, 'bodyFat'].map((key) => (
-              <div key={key}>
-                <b>{latest[key] ? measText(key, latest[key].value) : '—'}</b>
-                <span className="chr-muted">{MEAS_LABEL[key]}</span>
-                {latest[key] && <span className="chr-muted" style={{ display: 'block', fontSize: 10.5 }}>{friendlyDate(latest[key].date)}</span>}
-              </div>
-            ))}
-          </div>
-        </Section>
-      )}
-
-      <Section title="Sleep quality"><TrendChart data={sleepTrend} empty="Log sleep to track quality." /></Section>
-
-      <Section title="Daily steps"><TrendChart data={stepTrend} empty="Add steps to see your trend." /></Section>
-
-      <Section title="Water intake (glasses)"><TrendChart data={waterTrend} empty="Log water to track intake." /></Section>
-
-      <EntryList
-        title="Activity log"
-        rows={activityDesc}
-        limit={10}
-        empty="No steps or water logged yet."
-        action={<HeaderLink onClick={() => open('activity')}><Plus size={13} /> Log a day</HeaderLink>}
-        summary={(a) => (
-          <>
-            <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}><Footprints size={12} aria-hidden />{(a.steps ?? 0).toLocaleString()}</span>
-            <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}><Droplet size={12} aria-hidden />{a.water ?? 0}</span>
-          </>
-        )}
-        onEdit={(a) => open('activity', a.date)}
-        onDelete={(a) => remove('Activity entry', () => deleteActivity(a.id))}
-      />
-
-      {stats.length > 0 && (
-        <EntryList
-          title="Body entries"
-          rows={stats}
-          summary={(s) => {
-            const measured = MEASUREMENTS.filter((k) => s[k] != null).length;
-            return (
-              <>
-                {s.weight != null && <span>{fmtWeight(s.weight, unit)}</span>}
-                {s.bodyFat != null && <span>{Number(s.bodyFat).toFixed(1)}%</span>}
-                {measured > 0 && (
-                  <span
-                    style={{ display: 'flex', alignItems: 'center', gap: 4, color: 'var(--mute-2)' }}
-                    title={`${measured} ${measured === 1 ? 'measurement' : 'measurements'}`}
-                  >
-                    <Ruler size={12} aria-hidden />{measured}
-                  </span>
-                )}
-              </>
-            );
-          }}
-          onEdit={(s) => open('body', s.date)}
-          onDelete={(s) => remove('Body entry', () => deleteBodyStat(s.id))}
-        />
-      )}
-
-      {sleep.length > 0 && (
-        <EntryList
-          title="Sleep entries"
-          rows={sleep}
-          summary={(s) => (
-            <>
-              {s.hours != null && <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}><Moon size={12} aria-hidden />{s.hours}h</span>}
-              {s.quality > 0 && <span>{'★'.repeat(s.quality)}</span>}
-            </>
-          )}
-          onEdit={(s) => open('sleep', s.date)}
-          onDelete={(s) => remove('Sleep entry', () => deleteSleep(s.id))}
-        />
-      )}
-
-      <ProgressPhotos />
-
-      <BodyStatsForm isOpen={sheet.kind === 'body'} date={sheet.date} onClose={close} />
-      <SleepForm isOpen={sheet.kind === 'sleep'} date={sheet.date} onClose={close} />
-      <ActivityForm isOpen={sheet.kind === 'activity'} date={sheet.date} onClose={close} />
-    </>
   );
 }
 
 export default function ProgressPage() {
-  const location = useLocation();
-  const navigate = useNavigate();
-  const today = useTodayKey();
-  // A link can ask for a tab (and a section to scroll to) — Home's tiles do.
-  // Otherwise you come back to the tab you left.
-  const requested = TABS.includes(location.state?.tab) ? location.state.tab : null;
-  const [tab, setTabState] = useState(() => requested ?? rememberedTab());
-  const [focus] = useState(() => location.state?.focus ?? null);
+  const history = useHistory();
+  const { unit, goalWeight, calorieGoal } = useSettingsStore();
+  const [days, setDays] = useState(90);
+  if (!history) return null;
 
-  // Consume the request: a reload or a back-navigation shouldn't replay the
-  // jump, and an explicit tab counts as the one you're now on.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: runs once, on arrival
-  useEffect(() => {
-    if (requested) rememberTab(requested);
-    if (location.state) navigate(location.pathname, { replace: true, state: null });
-  }, []);
-
-  function setTab(t) {
-    setTabState(t);
-    rememberTab(t);
-  }
-
-  const monthName = new Date(`${today}T00:00:00`).toLocaleString('en-GB', { month: 'long', year: 'numeric' });
+  const { today, logs, points, gymDates } = history;
+  const trend = trendLine(points);
+  const visible = days ? trend.filter((p) => p.date >= shiftKey(today, -days)) : trend;
+  const now = trend.at(-1)?.trend;
+  const rate = weeklyRate(points, today);
+  const burn = realBurn(logs, rate, today);
+  const weeks = weeksToGoal(now, goalWeight, rate);
+  const summary = weeklySummary({ logs, points, gymDates, today });
+  const kg = (v) => (v == null ? '–' : toDisplay(v, unit).toFixed(1));
 
   return (
-    <div className="chr-page">
-      <span aria-hidden className="chr-watermark" lang="ja">記録</span>
-      <header className="chr-head">
-        <Seal kanji="記" size={30} rotate={-3} />
-        <h1 className="chr-title">The Chronicle</h1>
-        <span className="chr-month">{monthName}</span>
-      </header>
-      <InkTabs className="chr-tabs" tabs={TAB_ITEMS} value={tab} onChange={setTab} label="Progress views" />
-      <div role="tabpanel" id="chr-panel" aria-labelledby={`chr-tab-${tab}`}>
-        {tab === 'Overview' && <Overview focus={focus} />}
-        {tab === 'By Exercise' && <ByExercise />}
-        {tab === 'Body' && <Body />}
-      </div>
-    </div>
+    <>
+      <h1>Progress</h1>
+
+      <section className="card">
+        <h2>Weight</h2>
+        <fieldset className="segments" aria-label="Range">
+          {RANGES.map((r) => (
+            <button key={r.label} type="button" aria-pressed={days === r.days} onClick={() => setDays(r.days)}>{r.label}</button>
+          ))}
+        </fieldset>
+        {visible.length >= 2
+          ? <WeightChart points={visible} goal={goalWeight} unit={unit} />
+          : <p className="soft">Two weigh-ins in this range will start the chart.</p>}
+        {visible.length >= 2 && <p className="hint">Dots are weigh-ins. Trust the line: daily jumps are mostly water.</p>}
+      </section>
+
+      <section className="card stats">
+        <Stat label="Trend weight" value={now == null ? '–' : `${kg(now)} ${unit}`} note={goalWeight ? `Goal ${kg(goalWeight)}` : null} />
+        <Stat
+          label="Per week"
+          value={rate == null ? '–' : `${rate > 0 ? '+' : ''}${toDisplay(rate, unit).toFixed(1)} ${unit}`}
+          note={rate == null ? 'Needs 4 weigh-ins over 10 days' : 'Last 4 weeks'}
+        />
+        <Stat
+          label="You really burn" value={burn == null ? '–' : `${num(burn)} kcal`}
+          note={burn == null ? 'Needs 10 days of calories too'
+            : calorieGoal ? `Your goal is ${num(Math.abs(burn - calorieGoal))} ${calorieGoal <= burn ? 'below' : 'above'} that` : 'A day, from your own numbers'}
+        />
+        <Stat label="Goal in" value={weeks == null ? '–' : `${weeks} ${weeks === 1 ? 'week' : 'weeks'}`} note={weeks == null ? null : 'At this pace'} />
+      </section>
+
+      {summary.length > 0 && (
+        <section className="card">
+          <h2>Week by week</h2>
+          <table className="summary">
+            <thead>
+              <tr><th scope="col">Week of</th><th scope="col">{unit}</th><th scope="col">kcal</th><th scope="col">Steps</th><th scope="col">Gym</th></tr>
+            </thead>
+            <tbody>
+              {summary.map((w) => (
+                <tr key={w.monday}>
+                  <th scope="row">{shortDate(w.monday)}</th>
+                  <td>{kg(w.weight)}</td><td>{num(w.calories)}</td><td>{num(w.steps)}</td><td>{w.gym}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="hint">Daily averages for each week.</p>
+        </section>
+      )}
+    </>
   );
 }
