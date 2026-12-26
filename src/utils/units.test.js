@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { toDisplay, toKg, unitLabel, fmtWeight, fmtVolume, LB_PER_KG } from './units.js';
+import { toDisplay, toKg, unitLabel, fmtWeight, LB_PER_KG } from './units.js';
 
 describe('units', () => {
   it('kg passes through unchanged', () => {
@@ -15,9 +15,8 @@ describe('units', () => {
     expect(back).toBeCloseTo(100, 1);
   });
 
-  it('formats weight and volume with the unit label', () => {
+  it('formats weight with the unit label', () => {
     expect(fmtWeight(100, 'kg')).toBe('100 kg');
-    expect(fmtVolume(1000, 'kg')).toBe('1,000 kg');
   });
 
   it('handles empty / invalid input', () => {

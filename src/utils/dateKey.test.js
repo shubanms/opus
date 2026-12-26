@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { todayKey, parseKey, daysBetween, friendlyDate, monthLabel, shiftKey, shortDate } from './dateKey.js';
+import { todayKey, parseKey, daysBetween, friendlyDate, shiftKey, shortDate } from './dateKey.js';
 
 describe('todayKey', () => {
   it('formats a local calendar date as YYYY-MM-DD', () => {
@@ -83,18 +83,6 @@ describe('friendlyDate', () => {
     expect(friendlyDate('', now)).toBe('');
     expect(friendlyDate(undefined, now)).toBe('');
     expect(friendlyDate('not-a-date', now)).toBe('');
-  });
-});
-
-describe('monthLabel', () => {
-  it('spells the month out', () => {
-    expect(monthLabel('2026-08-05')).toBe('August 2026');
-    expect(monthLabel('2025-01-31')).toBe('January 2025');
-  });
-
-  it('returns empty for junk', () => {
-    expect(monthLabel('nope')).toBe('');
-    expect(monthLabel(null)).toBe('');
   });
 });
 

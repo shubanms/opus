@@ -78,14 +78,3 @@ export function shortDate(key) {
   if (!d) return '';
   return `${d.getDate()} ${MONTHS[d.getMonth()]}`;
 }
-
-/** "August 2026" — the heading a list of days is grouped under. */
-export function monthLabel(key) {
-  const d = parseKey(key);
-  if (!d) return '';
-  const full = [
-    'January', 'February', 'March', 'April', 'May', 'June',
-    'July', 'August', 'September', 'October', 'November', 'December',
-  ];
-  return `${full[d.getMonth()]} ${d.getFullYear()}`;
-}

@@ -1,10 +1,7 @@
 import { db } from '../db/db.js';
 import useSettingsStore from '../store/settingsStore.js';
-import { CSV_BOM, buildSetRows, setsToCsv } from './csv.js';
-import { toDisplay, unitLabel } from './units.js';
-import { buildIcs } from './ics.js';
 import { todayKey } from './dateKey.js';
-import { healCatalogue } from './wger.js';
+import { healCatalogue } from './catalogueDb.js';
 import {
   backupFilename,
   inspectBackupText,
@@ -27,65 +24,7 @@ function download(content, filename, type) {
   URL.revokeObjectURL(url);
 }
 
-function escapeHtml(s) {
-  return String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-}
-
 const SNAPSHOTS_KEY = 'opus_snapshots';
-
-/**
- * What a fresh install looks like to the settings store. Everything that marks
- * "this device has been used" or holds spendable state goes back to zero;
- * display preferences are left alone, since they are about to be cleared from
- * storage anyway and only matter if something writes them back.
- */
-const FIRST_RUN = {
-  onboarded: false,
-  tourSeen: false,
-  hadData: false,
-  lastKnownWorkouts: 0,
-  lastBackupAt: 0,
-  lastBackupSig: '',
-  coachMarksSeen: {},
-  recapDismissedWeek: '',
-  rescueDeclinedFor: null,
-  tokensSpent: 0,
-  tokensPurchased: 0,
-  shieldedLapseDate: null,
-  ironSpent: 0,
-  ownedCosmetics: [],
-  equipped: { titleFlair: null, cardTheme: null, logoSkin: null },
-  dungeonIron: 0,
-  lastDungeonClaim: '',
-};
-
-/**
- * Wipes every local table and cached state. Caller should reload afterwards.
- *
- * The in-memory stores are put back to first-run values FIRST. Clearing the
- * tables wakes every live query; the wipe detector, seeing zero workouts,
- * calls `noteData`, which persists the store — and a store still holding
- * `onboarded: true, hadData: true` wrote them straight back over the cleared
- * storage. The "reset" device then came back onboarded, with the "your history
- * is missing" alarm.
- */
-export async function wipeAllData() {
-  useSettingsStore.setState(FIRST_RUN);
-  try {
-    const { default: useWorkoutStore } = await import('../store/workoutStore.js');
-    // A session in progress would otherwise be written back by its own
-    // persistence the next time anything touched it.
-    useWorkoutStore.getState().discardWorkout();
-  } catch {
-    /* no live session store to clear */
-  }
-  await Promise.all(db.tables.map((t) => t.clear()));
-  try {
-    localStorage.clear();
-  } catch {
-    /* ignore */
-  }
-}
 
 // Tables that never travel in a backup. Progress photos are large local-only
 // blobs. `notifications` is this device's mirror of its notification settings
@@ -172,81 +111,6 @@ export async function shareBackup() {
     // Dismissing the sheet is a choice, not an error to fall back from.
     return { outcome: err?.name === 'AbortError' ? 'cancelled' : 'failed', payload };
   }
-}
-
-/**
- * Downloads the weekly plan as a calendar file.
- *
- * Returns false when nothing is scheduled, so the caller can say why rather
- * than handing over an empty file. See `utils/ics.js` for why a calendar is the
- * reminder path and a notification is not.
- */
-export async function exportPlanIcs(hour = 18) {
-  const templates = await db.templates.toArray();
-  const ics = buildIcs({ templates, hour });
-  if (!ics) return false;
-  download(ics, 'opus-training-plan.ics', 'text/calendar;charset=utf-8');
-  return true;
-}
-
-/**
- * Downloads a CSV of every logged set, in the order it happened (see
- * `csv.buildSetRows`), with cardio duration/distance/calories, and a BOM so
- * Excel reads it as UTF-8.
- */
-export async function exportSetsCsv(unit = 'kg') {
-  const [sets, workouts, exercises] = await Promise.all([
-    db.sets.toArray(), db.workouts.toArray(), db.exercises.toArray(),
-  ]);
-  const csv = setsToCsv(buildSetRows({ sets, workouts, exercises }), unit);
-  download(CSV_BOM + csv, `opus-sets-${todayKey()}.csv`, 'text/csv;charset=utf-8');
-}
-
-// Opens a clean, printable training report in a new window (Save as PDF from
-// the browser print dialog). No dependency — pure print CSS.
-export async function exportPdf(unit = 'kg') {
-  const workouts = (await db.workouts.toArray()).sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
-  const totalVolume = workouts.reduce((a, w) => a + (w.totalVolume || 0), 0);
-  const totalSets = workouts.reduce((a, w) => a + (w.totalSets || 0), 0);
-  const hours = Math.round(workouts.reduce((a, w) => a + (w.duration || 0), 0) / 3600);
-  const u = unitLabel(unit);
-  const fmt = (kg) => Math.round(toDisplay(kg || 0, unit)).toLocaleString();
-
-  const rowsHtml = workouts.slice(0, 80).map((w) =>
-    `<tr><td>${w.date ?? ''}</td><td>${escapeHtml(w.name ?? 'Workout')}</td><td class="n">${fmt(w.totalVolume)}</td><td class="n">${w.totalSets ?? 0}</td></tr>`
-  ).join('');
-
-  const html = `<!doctype html><html><head><meta charset="utf-8"><title>OPUS — Training Report</title>
-<style>
-  body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;color:#15110E;margin:40px;}
-  h1{font-size:28px;margin:0;}
-  .sub{color:#8F877B;margin:4px 0 24px;font-size:13px;}
-  .stats{display:flex;gap:32px;margin-bottom:28px;}
-  .stat .v{font-size:26px;font-weight:600;} .stat .l{color:#8F877B;font-size:12px;}
-  table{width:100%;border-collapse:collapse;font-size:13px;}
-  th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #eee;}
-  th{color:#8F877B;text-transform:uppercase;font-size:11px;letter-spacing:1px;}
-  td.n,th.n{text-align:right;}
-  @media print{body{margin:0;}}
-</style></head><body>
-  <h1>OPUS — Training Report</h1>
-  <div class="sub">Generated ${new Date().toLocaleDateString()}</div>
-  <div class="stats">
-    <div class="stat"><div class="v">${workouts.length}</div><div class="l">Workouts</div></div>
-    <div class="stat"><div class="v">${fmt(totalVolume)} ${u}</div><div class="l">Volume</div></div>
-    <div class="stat"><div class="v">${totalSets}</div><div class="l">Sets</div></div>
-    <div class="stat"><div class="v">${hours}h</div><div class="l">Trained</div></div>
-  </div>
-  <table><thead><tr><th>Date</th><th>Workout</th><th class="n">Volume (${u})</th><th class="n">Sets</th></tr></thead>
-  <tbody>${rowsHtml || '<tr><td colspan="4">No workouts logged yet.</td></tr>'}</tbody></table>
-</body></html>`;
-
-  const win = window.open('', '_blank');
-  if (!win) return;
-  win.document.write(html);
-  win.document.close();
-  win.focus();
-  setTimeout(() => win.print(), 350);
 }
 
 /**

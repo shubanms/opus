@@ -26,9 +26,3 @@ export function fmtWeight(kg, unit) {
   const num = Number.isInteger(rounded) ? rounded : rounded.toFixed(1);
   return `${num} ${unitLabel(unit)}`;
 }
-
-// Pretty volume string (large numbers, no decimals) with unit label.
-export function fmtVolume(kg, unit) {
-  const v = Math.round(toDisplay(kg ?? 0, unit));
-  return `${v.toLocaleString()} ${unitLabel(unit)}`;
-}
